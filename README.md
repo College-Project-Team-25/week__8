@@ -1,80 +1,105 @@
-# Kelmarsh Wind Farm 72-Hour Power Forecasting (Group 25)
+# Kelmarsh Wind Farm — 72-Hour Power Forecasting (Group 25)
 
 **Repository**: [https://github.com/orgs/College-Project-Team-25/repositories](https://github.com/orgs/College-Project-Team-25/repositories)  
-**Site**: Kelmarsh Wind Farm, Northamptonshire, UK (6 Senvion MM92 Turbines, 12.3 MW Rated)
+**Site**: Kelmarsh Wind Farm, Northamptonshire, UK (6 Senvion MM92 Turbines | 12.3 MW Rated Capacity)  
+**Current Milestone**: **Week 9 Completed** — End-to-End Pipeline, Leakage-Free 6-Output Models, CV Tuning, Live Open-Meteo Forecasting & Stress Testing
 
 ---
 
-## 1. Project Overview & Notebook Pipeline
+## 1. Project Overview
 
-The entire data ingestion, exploratory analysis, preprocessing, visualization, scaling, modeling, and Optuna hyperparameter tuning workflow is consolidated into a single Jupyter notebook:
+Wind power generation is intermittent and weather-dependent. This project forecasts hourly electricity generation up to **72 hours ahead** for Kelmarsh Wind Farm by combining **historical 2024 SCADA telemetry** with **live Open-Meteo numerical weather forecasts**.
 
-- **`kelmarsh_wind_forecasting.ipynb`** (30 cells, 11 sections):
-  1. **Environment & Path Setup**: Dependency installation (`%pip install`) and notebook-safe path resolution.
-  2. **Data Ingestion & Merging**: Loads all 6 raw 10-minute SCADA CSVs into `data/merged_turbines_data.csv`.
-  3. **Exploratory Data Analysis (EDA)**: Inspects shape, head/tail, info, summary stats, missing values, and turbine counts.
-  4. **Data Preprocessing & Feature Engineering**: Clips boundaries (`[0, 2050]` kW, `[0, 50]` m/s), interpolates missing values, decomposes wind vectors ($u, v$), resamples to 1-hour means, computes Senvion MM92 theoretical power, adds farm aggregates, cyclical time features (`hour_sin/cos`, `month_sin/cos`), and lag features (`1h`, `2h`, `24h`). Saves `data/processed_kelmarsh_hourly.parquet` and `.csv`.
-  5. **Data Visualization**: Generates `data/turbine_comparison.png` and `data/diurnal_seasonal_heatmap.png`.
-  6. **Chronological Splitting & Feature Scaling**: 70% Train / 15% Val / 15% Test chronological split with `StandardScaler` fit strictly on training data (`models/feature_scaler.joblib`).
-  7. **Baseline MLP Model**: 3-hidden-layer PyTorch MLP (`128 -> 64 -> 32 -> 1`, ReLU, Dropout `0.2`, Adam `lr=0.001`, 40 epochs).
-  8. **Baseline Random Forest & Comparison**: `RandomForestRegressor(n_estimators=100)` compared against Baseline MLP.
-  9. **Hybrid Model (Without Tuning)**: Stage 1 Senvion MM92 physical power curve + Stage 2 untuned XGBoost & LSTM residual ensemble (`0.50 * XGBoost + 0.50 * LSTM`).
-  10. **Tuned Hybrid Model (Optuna Hyperparameter Tuning)**: Optuna-tuned XGBoost (50 trials), Optuna-tuned LSTM (15 trials), and validation-tuned blend weight (`0.25 * XGBoost + 0.75 * LSTM`).
-  11. **Final Model Comparison**: Side-by-side metrics table, error/accuracy bar charts, and 72-hour test forecast overlay across all 4 models.
+Up to **Week 9**, the entire data engineering, exploratory analysis, modeling, Optuna cross-validation tuning, and live inference workflow is consolidated in:
+- **`kelmarsh_wind_forecasting.ipynb`** (42 cells, 14 sections)
 
 ---
 
-## 2. Datasets Used
+## 2. How the Models Are Built (4 Models, 6-Output Architecture)
 
-> ⚠️ **Raw turbine data files are NOT included in this repository**.
-> Download them manually and place them inside the `data/` folder before running the ingestion/preprocessing cells.
+All four models use a **6-output architecture (Option 1)** predicting `[t1_power, t2_power, t3_power, t4_power, t5_power, t6_power]` simultaneously (`0–2,050 kW` per turbine). This supports **whole-farm totals** (`0–12,300 kW`) as well as **any custom turbine combination** (e.g., `T1`, `T3`, and `T1+T3`).
 
-### Dataset 1 — Kelmarsh Wind Farm SCADA Data
-- **Source**: Cubico Sustainable Investments via Zenodo ([https://zenodo.org/records/5841834](https://zenodo.org/records/5841834))
-- **Files**: `Turbine_Data_Kelmarsh_1_*.csv` through `Turbine_Data_Kelmarsh_6_*.csv` (placed in `data/`)
-- **Frequency**: 10-minute intervals for all 6 turbines across 2024
-- **Signals**: Wind speed, wind direction, ambient temperature, active power
+### Input Features (9 Leakage-Free, Open-Meteo Compatible Features)
+All same-hour turbine power columns (`t1_power..t6_power`) and short-term lags were removed to eliminate target leakage. Every model trains strictly on 9 standardized features available both in SCADA and Open-Meteo:
+- **Weather Features**: `farm_mean_wind_speed`, `farm_mean_wind_u`, `farm_mean_wind_v`, `farm_mean_temperature`, `farm_theoretical_power`
+- **Cyclical Time Features**: `hour_sin`, `hour_cos`, `month_sin`, `month_cos`
 
-### Dataset 2 — Open-Meteo UKMO Weather Forecast API
-- **Source**: Open-Meteo ([https://api.open-meteo.com](https://api.open-meteo.com))
-- **Utility Script**: `src/weather_service.py` (standalone CLI script with local daily caching to `data/cached_weather_forecast.csv`)
-- **Coordinates**: Kelmarsh Wind Farm — 52.41° N, -0.95° W
-
----
-
-## 3. Saved Models & Test Results Summary
-
-Evaluated on the held-out 15% chronological test split (12,300 kW rated farm capacity):
-
-| Model | Artifacts | MAE (kW) | RMSE (kW) | Norm MAE (%) | Accuracy Cap (%) | Accuracy Act (%) | $R^2$ |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Baseline MLP** | `models/baseline_mlp.pth` | 198.25 | 243.17 | 1.61% | 98.39% | 81.83% | 0.9966 |
-| **Random Forest** | `models/baseline_rf.joblib` | 134.38 | 231.19 | 1.09% | 98.91% | 96.13% | 0.9969 |
-| **Hybrid Model (Untuned)** | `hybrid_xgboost.joblib` + `hybrid_lstm.pth` | 58.40 | 99.15 | 0.47% | 99.53% | 98.00% | 0.9994 |
-| **Tuned Hybrid Model** | `hybrid_xgboost_tuned.joblib` + `hybrid_lstm_tuned.pth` | **45.91** | **80.09** | **0.37%** | **99.63%** | **97.95%** | **0.9996** |
-
-> **Best Model**: **Tuned Hybrid Model** (45.91 kW MAE, 80.09 kW RMSE, 99.63% capacity accuracy, $R^2 = 0.9996$). See `model_results_and_tuning_report.txt` and `model_results_and_tuning_report.pdf` for full details.
+### Model Descriptions
+1. **Baseline Random Forest (`models/baseline_rf.joblib`)**
+   - 6-output `RandomForestRegressor` trained incrementally (`10` to `100` trees with `warm_start=True`) to track Train vs. Validation MSE loss across tree counts.
+2. **Hybrid Model — Without Tuning (`models/hybrid_xgboost.joblib` + `models/hybrid_lstm.pth`)**
+   - **Stage 1 (Physical)**: Senvion MM92 aerodynamic power curve (`cut-in = 3.0 m/s`, `rated = 12.5 m/s` at `2,050 kW/turbine`, `cut-out = 25.0 m/s`).
+   - **Stage 2a (Aerodynamic Non-Linearity)**: Six `XGBRegressor` residual models (`n_estimators=500`, `lr=0.05`, `max_depth=6`, `subsample=0.8`, `colsample_bytree=0.8`, `early_stopping_rounds=30`) learning `Actual kW - Theoretical kW`.
+   - **Stage 2b (Temporal Lags)**: 2-layer 6-output PyTorch `HybridLSTM` (`seq_len=24`, `hidden_size=64`, `dropout=0.2`, `lr=0.001`, 30 epochs) modeling multi-hour wind ramp inertia.
+   - **Combination**: `clip(Theoretical + 0.50 * XGBoost_Residual + 0.50 * LSTM_Residual, 0, 2050)` per turbine.
+3. **Tuned Hybrid Model — `TimeSeriesSplit` CV + Optuna (`models/hybrid_xgboost_tuned.joblib` + `models/hybrid_lstm_tuned.pth`)**
+   - Uses **3-fold chronological `TimeSeriesSplit` CV** across `train + val` (zero test leakage) with untuned parameters enqueued as Trial 0.
+   - Tunes XGBoost (30 Optuna TPE trials), LSTM (10 Optuna TPE trials), and the validation blend weight `w` (`w * XGBoost + (1 - w) * LSTM`).
+4. **LightGBM (`models/lightgbm_model.joblib`)**
+   - Six `LGBMRegressor` models (`n_estimators=600`, `lr=0.05`, `num_leaves=31`, `subsample=0.8`, `colsample_bytree=0.8`) tracking Train vs. Validation L2 (MSE) loss per boosting iteration.
 
 ---
 
-## 4. Repository Structure & Execution
+## 3. Notebook Features & Pipeline (Sections 1–14)
+
+| Section | Feature / Capability | Output / Artifact |
+| :--- | :--- | :--- |
+| **1. Setup** | Dependency install & notebook-safe `BASE_DIR` paths | `DATA_DIR`, `MODELS_DIR` |
+| **2–3. Ingestion & EDA** | Merges 6 raw SCADA CSVs; inspects shape, head/tail, info, describe, nulls | `data/merged_turbines_data.csv` |
+| **4. Preprocessing** | Clips `[0, 2050]` kW & `[0, 50]` m/s, interpolates, decomposes `u/v` wind, 1h resampling, MM92 power curve, cyclical time | `data/processed_kelmarsh_hourly.parquet` & `.csv` |
+| **5. Visualizations** | Inter-turbine boxplot/bar, diurnal/seasonal heatmap, Senvion MM92 power curve, Pearson correlation heatmap | `turbine_comparison.png`, `diurnal_seasonal_heatmap.png`, `power_curve.png`, `correlation_heatmap.png` |
+| **6–7. Split & Features** | Chronological 70/15/15 split, train-only `StandardScaler`, 9 leakage-free features, 6-turbine targets | `feature_scaler.joblib`, `train/val/test_scaled.parquet` |
+| **8–11. Model Training** | Trains all 4 models and plots individual Train vs. Validation loss curves after each model | Saved `.joblib` / `.pth` artifacts |
+| **12. Final Comparison** | Compares all 4 models on `Test Loss (MSE)`, `MAE`, `RMSE`, `Norm MAE (%)`, `$R^2$`, 2×2 loss curves, 72h overlay | Evaluation tables & plots |
+| **13. Ranges & Stress Test** | Pre-normalization feature ranges, Open-Meteo `5 PM–8 PM` & `5 PM` use cases, storm/heat/glitch tests (`Hybrid + Safety`) | `Hybrid + Safety` (`0 kW` outside `3–25 m/s`) |
+| **14. Manual Forecast (Week 9)** | Interactive UK date-time (`up to 72h`) + turbine selection (`1,3` or `all`) across all 4 models with **24h smart Open-Meteo cache** & `TOTAL` HTML tables | `data/cached_weather_forecast.csv` |
+
+---
+
+## 4. Datasets & Documentation
+
+> ⚠️ **Raw 10-minute SCADA CSVs are excluded from git** due to file size. Download them from Zenodo ([https://zenodo.org/records/5841834](https://zenodo.org/records/5841834)) and place them in `data/` before running Sections 2–4.
+
+- **Open-Meteo UKMO Forecast API**: [https://api.open-meteo.com](https://api.open-meteo.com) (`52.41° N, -0.95° W`, `Europe/London` time, 100m wind speed/direction, 2m temperature, pressure, gusts). Standalone CLI script: `src/weather_service.py`.
+
+### Project Reports & Documentation
+- `kelmarsh_wind_forecasting.ipynb` — Complete 14-section modeling & forecasting notebook
+- `kelmarsh_safety_and_interruption_guidelines.pdf` — Senvion MM92 safety limits & model interruption safeguards
+- `kelmarsh_wind_forecasting_overview.pdf` — Plain-English project overview for general audiences
+- `hybrid_and_tuned_hybrid_explanation.pdf` — Technical guide on Hybrid physics + ML & Optuna tuning
+- `data_leakage_report.pdf` — Audit of historical target leakage and remediation steps
+- `model_results_and_tuning_report.pdf` / `.txt` — Model benchmark summary
+- `Combined_Project_Plans.txt` — Formal project specifications, timeline, DMP, pipeline, and test plan
+
+---
+
+## 5. Repository Structure
 
 ```text
-├── kelmarsh_wind_forecasting.ipynb      # Main end-to-end pipeline & modeling notebook
-├── model_results_and_tuning_report.txt  # Text report of parameters & accuracy comparison
-├── model_results_and_tuning_report.pdf  # Formatted PDF report with charts
-├── Combined_Project_Plans.txt           # Formal project planning documents
-├── data/                                # Raw CSVs, processed parquet/csv, scaled splits, plots
-├── models/                              # Saved scaler and trained PyTorch/Joblib models
+├── kelmarsh_wind_forecasting.ipynb                 # Main 14-section notebook (Week 9)
+├── README.md                                       # Project documentation
+├── Combined_Project_Plans.txt                      # Formal project plans
+├── kelmarsh_safety_and_interruption_guidelines.pdf # Turbine safety & model risks
+├── kelmarsh_wind_forecasting_overview.pdf          # General-audience overview
+├── hybrid_and_tuned_hybrid_explanation.pdf         # Hybrid & tuning technical guide
+├── data_leakage_report.pdf                         # Leakage audit & fix report
+├── model_results_and_tuning_report.pdf / .txt      # Benchmark reports
+├── data/                                           # Processed data, scaled splits, plots, 24h cache
+├── models/                                         # Saved scaler & trained 6-output models
 └── src/
-    └── weather_service.py               # Standalone CLI Open-Meteo forecast fetcher & cache
+    └── weather_service.py                          # Standalone CLI Open-Meteo fetcher
 ```
 
-### Running the Notebook
-1. Open `kelmarsh_wind_forecasting.ipynb` in Jupyter / VS Code.
-2. Run all cells from top to bottom (Section 1 installs any missing packages via `%pip install`).
+---
 
-### Running the Standalone Weather Forecast Service
-```bash
-python src/weather_service.py 0 72
-```
+## 6. Pending Work (Remaining Tasks)
+
+The following deliverables remain after **Week 9**:
+- **Web Interface & Backend Deployment**:
+  - Build a **FastAPI** REST backend serving the trained 6-output models and 24-hour Open-Meteo cache.
+  - Develop an interactive **Web Dashboard UI** allowing users to select turbines (`T1`–`T6` or whole farm), pick date-time intervals up to 72 hours, view forecast curves, and read AI explanations (target inference latency `< 2.5s`).
+  - Containerize the backend and UI with **Docker**.
+- **Automated Testing & Code Quality**:
+  - Add `pytest` unit tests for preprocessing, power curve math, caching, and API endpoints (`>= 80%` coverage target).
+- **Final Report & Viva**:
+  - Complete the final technical dissertation and prepare for the project viva demonstration.

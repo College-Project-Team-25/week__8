@@ -1,0 +1,78 @@
+GROUP 25 CODE REVIEW COMMENTS (Kelmarsh Wind Farm - 72-Hour Power Forecasting)
+Reviewer: Nishanth
+Code reviewed: kelmarsh_wind_forecasting.ipynb (Week 9 code shared as "week__9-Code-Review_by_Group-27_-Nishanth-"), checked against README.md and Combined_Project_Plans.txt
+Cells are counted from 0, the way Jupyter/nbformat stores them.
+'Original line' is the line inside the cell (and the raw .ipynb line) in Group 25's file as shared, which is what you will see on GitHub before any review edits.
+'Line after review' is where the same code line sits in the reviewed notebook, under the CODE REVIEW block.
+
+1. Functionality (F1)
+Code file: kelmarsh_wind_forecasting.ipynb, cell 41
+Line: original cell line 73 (raw line 1655); line after review: cell line 107 (raw line 1787)  ->  X_pad_24 = np.vstack([X_test[-(24 - 1):], X_sc])
+Comment: When a live forecast is made, the first 23 hours of the LSTM window are padded with the last rows of X_test, which are hours from the end of the 2024 SCADA test period, not the hours just before the forecast. The tuned LSTM a few lines below (X_pad_t) does the same with seq_len rows.
+Reason: The LSTM was trained on unbroken hour-to-hour sequences, so here it is looking at a 'yesterday' that is really months old and comes from a different season. That means the first day of every live forecast from both hybrid models is built on context that never happened, and the result changes depending on which rows happened to be last in the test split.
+Suggested fix: Feed the LSTM recent weather instead, for example pull past_days=1 from Open-Meteo (it supports past hours) and build the window from that, or fall back to the XGBoost-only hybrid until 24 real hours of context exist. Move the padding into one helper so the untuned and tuned versions can't drift apart.
+- Nishanth
+
+2. Functionality (F2)
+Code file: kelmarsh_wind_forecasting.ipynb, cell 41
+Line: original cell line 128 (raw line 1710); line after review: cell line 178 (raw line 1858)  ->  selected_turbines = [1, 2, 3, 4, 5, 6] if t_input == "all" else [int(x.strip()) for x in t_input.split(",")]
+Comment: The turbine input is turned straight into ints with no checks. Typing 0 gives index -1 in t_idxs_sel, so the table quietly shows Turbine 6 labelled as 'T0'. Typing 7 crashes with an IndexError, '1,1' counts Turbine 1 twice in the sum, and a typo like '1;3' throws a raw ValueError. The START and END date inputs below have the same problem.
+Reason: This is the cell a user actually touches, and the silent T0 -> T6 case is the worst kind of bug because the output looks believable. The test plan's UAT step says 'UAT verifies turbine selection', so these edge cases should be covered before the FastAPI version reuses this logic.
+Suggested fix: Parse into a set, check every value is in 1..6, sort it, and re-ask (or raise a clear message) on bad input. Wrap pd.to_datetime in try/except and print an example format. Later, add a pytest case for 0, 7, duplicates and blanks.
+- Nishanth
+
+3. Functionality (F3)
+Code file: kelmarsh_wind_forecasting.ipynb, cell 37
+Line: original cell line 7 (raw line 1442); line after review: cell line 25 (raw line 1525)  ->  f"&wind_speed_unit=ms&forecast_days=3&timezone=Europe%2FLondon"
+Comment: The models are trained on SCADA nacelle readings, but live predictions use Open-Meteo 100 m wind speed, 2 m air temperature and Europe/London local time. The heatmap in cell 14 labels the SCADA hours as UTC, so in summer the hour_sin/hour_cos features are off by one hour. One grid-point wind value is also copied to all six turbines (theo_kw / 6).
+Reason: Each of these is a small train/serve mismatch, but together they mean the live numbers are produced from inputs the models have never really seen. Forecast wind at 100 m is not the same as the anemometer behind the rotor, so the power curve step can be shifted, and nothing in the notebook checks how big that gap is.
+Suggested fix: Request timezone=UTC (or convert SCADA to the same zone) so the time features match. Compare Open-Meteo history against SCADA for a few weeks of 2024 to measure the bias and correct for it, and write the remaining mismatch up as a known limitation in the README.
+- Nishanth
+
+4. Logic and Readability (L1)
+Code file: kelmarsh_wind_forecasting.ipynb, cell 9
+Line: original cell line 46 (raw line 262); line after review: cell line 79 (raw line 295)  ->  hourly = df_t.resample("1h").mean().interpolate().reset_index()
+Comment: resample('1h').mean().interpolate() fills every gap with a straight line, however long it is, after power was already interpolated and back-filled a few lines above. Turbine stoppages, maintenance and curtailment are never flagged. The lag features in step 5 then use shift() on rows, not on time, and they are never used as model inputs anyway (cell 22 leaves them out).
+Reason: A turbine that was off for two days turns into two days of invented, smoothly changing power, which the models then learn from and are tested on. That can make the scores look better or worse than reality without anyone noticing. Unused lag columns also make the reader think they matter, and their dropna() throws away the first 24 hours for nothing.
+Suggested fix: Use interpolate(limit=2) (or a max-gap rule) and drop or flag longer gaps. Filter obvious downtime rows (for example wind > cut-in but power near 0). Remove the lag loop, or keep it only once there is a model that uses it, and add a markdown note explaining the cleaning rules.
+- Nishanth
+
+5. Logic and Readability (L2)
+Code file: kelmarsh_wind_forecasting.ipynb, cell 28
+Line: original cell line 156 (raw line 1106); line after review: cell line 188 (raw line 1171)  ->  for w in np.linspace(0.0, 1.0, 101):
+Comment: The validation split is doing three jobs: early stopping for the tuned XGBoost refit above, picking the best LSTM epoch, and now choosing the blend weight w. Then cell 32 line 47 picks the 'best model' by its R2 on the test set.
+Reason: Every time the same data is used to make a choice, its score gets a bit more optimistic, so the val MAE printed here is not an honest estimate. Choosing the winner on test turns the test set into one more tuning step, which weakens the claim in the plan that all models are judged on an untouched hold-out.
+Suggested fix: Pick w with the TimeSeriesSplit folds you already have in this cell (out-of-fold predictions), or keep a small separate slice for it. Decide the final model on validation/CV results and only report test numbers at the end. One sentence in the markdown saying this would help a lot.
+- Nishanth
+
+6. Security and Performance (S1)
+Code file: kelmarsh_wind_forecasting.ipynb, cell 9
+Line: original cell line 22 (raw line 238); line after review: cell line 37 (raw line 253)  ->  df_t = pd.read_csv(fpath, skiprows=9, usecols=SCADA_COLS)
+Comment: Cell 5 already reads all six raw SCADA files (the .gitignore says around 2.9 GB each) and writes the full merged_turbines_data.csv, and this cell reads the same six files again from scratch. Cell 9 then saves the processed data as both parquet and CSV.
+Reason: That is roughly 17 GB of CSV parsing twice in one run, plus a big merged CSV that only feeds the EDA cell. On a laptop this is the slowest and most memory-hungry part of the notebook, and a 'Run All' can fail here before any model is trained.
+Suggested fix: Read each file once, with dtype hints, and store the cleaned 10-minute data as parquet. Let cell 7 and cell 9 both start from that file. Drop the extra CSV copies, or write them only when a flag like SAVE_CSV=True is set.
+- Nishanth
+
+7. Security and Performance (S2)
+Code file: kelmarsh_wind_forecasting.ipynb, cell 41
+Line: original cell line 16 (raw line 1598); line after review: cell line 33 (raw line 1713)  ->  tmp = pd.read_csv(CACHE_FILE)
+Comment: The weather cache is loaded and trusted as long as the first row's fetched_date says today. There is no check on columns, NaN values, or which LAT/LON it was fetched for, and the requests.get calls here and in cell 37 have no try/except or retry. The API payload is also never checked for missing values.
+Reason: If the CSV is partly written, edited by hand, or left over from a different location, bad values go straight into the models, and a NaN can either crash a model or quietly skew its prediction. Any network blip stops the whole cell. Since this logic is going behind a public FastAPI endpoint next, outside data should be validated before it is used.
+Suggested fix: Store LAT, LON and fetch time in the cache and check them, validate columns and ranges (wind 0-50 m/s, no NaN) after loading and after each API call, and wrap the request in try/except with a clear message and one retry. Writing to a temp file and renaming it avoids half-written caches.
+- Nishanth
+
+8. Coding Standards (C1)
+Code file: kelmarsh_wind_forecasting.ipynb, cell 28
+Line: original cell line 64 (raw line 1014); line after review: cell line 81 (raw line 1064)  ->  def train_eval_lstm_fold(X_tr, r_tr_z, X_va, r_va_z, y_va_true_kw, theo_va_6_kw, seq_len, hidden_size, num_layers, dropout, lr, batch_size, epochs, save_path=None):
+Comment: This function takes 14 positional arguments and, like build_sequences, prepare_weather_features and get_weather_with_24h_cache, has no docstring or type hints. Several lines are well over 100 characters (cell 26 line 23 is about 140), print() is used everywhere instead of logging, and 'import requests' sits in the middle of the notebook (cell 37).
+Reason: Your own Test Plan says PEP 8 with Flake8 and Black, type hints, Google-style docstrings and try/except with logging. Right now none of that is applied, so the code doesn't meet the team's own standard, and a 14-argument call is very easy to get in the wrong order without any error.
+Suggested fix: Group the LSTM settings into a small dataclass or dict, add type hints and a short Google-style docstring to each function, move every import to cell 3, swap print() for the logging module, and run black and flake8 through nbqa before each PR.
+- Nishanth
+
+9. Coding Standards (C2)
+Code file: kelmarsh_wind_forecasting.ipynb, cell 37
+Line: original cell line 30 (raw line 1465); line after review: cell line 63 (raw line 1563)  ->  theo_1t[ramp] = 2050.0 * np.power((ws[ramp] - 3.0) / 9.5, 3)
+Comment: The MM92 power curve is written out three times (cell 9 step 1, cell 16 lines 5-8 and here), and this copy uses hard-coded 3.0, 9.5 and 2050.0 even though RATED_POWER_KW, CUT_IN_SPEED_MS and friends already exist. The Open-Meteo request is also copied between cell 37 and cell 41, and the README points to src/weather_service.py, which was not in the code shared for review.
+Reason: If someone changes the rated speed in cell 9, training and live forecasting would silently use different curves, and that would be very hard to trace. Magic numbers like 9.5 also hide what they mean (12.5 - 3.0).
+Suggested fix: Write one power_curve(ws) function and one fetch_open_meteo(days) function using the named constants, ideally in src/, and call them from every cell. Include src/weather_service.py in the review branch, or remove it from the README.
+- Nishanth

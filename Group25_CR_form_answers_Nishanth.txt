@@ -1,0 +1,12 @@
+CODE REVIEW COMPLETION FORM - ANSWERS
+Team reviewed: Group 25 (Kelmarsh Wind Farm - 72-Hour Power Forecasting)
+Reviewer: Nishanth
+
+1. Overall quality of the code
+Group 25's notebook is ambitious and clearly laid out in 14 sections, from SCADA ingestion to live Open-Meteo forecasts. The chronological split, a scaler fitted only on training data, fixed seeds and the removal of leaky same-hour features show real care. The weaker areas are data cleaning, train/serve consistency and following the team's own coding standards.
+
+2. Significant issues and suggested actions
+Live LSTM forecasts are padded with old 2024 test rows instead of recent weather, so pull a day of past data. Turbine input is not validated, and entering 0 silently returns Turbine 6. Live features use local time and 100 m forecast wind, while training used UTC nacelle readings. Long outages are filled by interpolation, and the validation set is reused for early stopping and blend weights. The cache and API calls need validation and error handling. The raw CSVs are read twice, and the power curve is copied three times. Docstrings, type hints and logging are missing.
+
+3. Reflection on the review process and suggestions
+Comparing the code with the project plans was the most useful step, because it showed gaps between what was promised and what was built. One large notebook made line references awkward. Next time I would ask for a short run guide first. I suggest moving shared functions into src/ and adding pytest tests with a flake8 CI check.
